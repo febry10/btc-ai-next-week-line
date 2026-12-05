@@ -87,21 +87,64 @@ const ENTRY =
 
 const MAX_CHARS = 280;
 
+/**
+ * Re-reads the file we just wrote and validates it from disk, byte for
+ * byte. Throws with a specific message on the first failed check.
+ */
+function validateEntryFile(outputPath: string): void {
+  const onDisk = readFileSync(outputPath); // raw bytes, no decoding yet
+
+  // Strict UTF-8: reject any invalid byte sequence instead of silently
+  // replacing it with U+FFFD the way a loose readFileSync("utf-8") would.
+  let decoded: string;
+  try {
+    decoded = new TextDecoder("utf-8", { fatal: true }).decode(onDisk);
+  } catch {
+    throw new Error(`${outputPath}: not valid UTF-8`);
+  }
+
+  // Byte-for-byte: the bytes on disk must be exactly the entry plus one
+  // trailing newline -- nothing added, nothing lost.
+  const expected = Buffer.from(ENTRY + "\n", "utf-8");
+  if (!onDisk.equals(expected)) {
+    throw new Error(`${outputPath}: bytes on disk differ from the intended entry`);
+  }
+
+  // Exactly one line: the decoded content, minus the single trailing
+  // newline, must contain no other line break.
+  const body = decoded.endsWith("\n") ? decoded.slice(0, -1) : decoded;
+  if (body.includes("\n") || body.includes("\r")) {
+    throw new Error(`${outputPath}: entry must be exactly one line`);
+  }
+
+  // Length gate, 1-280 characters, and not whitespace-only.
+  if (body.length < 1 || body.length > MAX_CHARS) {
+    throw new Error(`${outputPath}: entry must be 1-${MAX_CHARS} chars, got ${body.length}`);
+  }
+  if (!body.trim()) {
+    throw new Error(`${outputPath}: entry must not be blank or whitespace-only`);
+  }
+}
+
 function main(): void {
   const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
   const outputPath = join(outputDir, "entry.txt");
 
   // Self-check gate: the entry file must be exactly one valid entry.
-  // Each assertion guards one rule from the competition kit, so a bad
-  // line fails here loudly instead of being submitted and rejected:
-  //   - not blank: an empty entry.txt scores nothing and wastes a slot.
+  // The program checks its own output before declaring success, and
+  // fails with a clear message if anything is off. Each check guards
+  // one rule from the competition kit, so a bad line fails here loudly
+  // instead of being submitted and rejected:
+  //   - not blank / not whitespace-only: an empty entry.txt scores
+  //     nothing and wastes a slot.
   //   - single line: the entry is one sentence; a stray newline would
   //     split it into two lines and break the "one sentence" rule.
   //   - 1-280 chars: the sealed gate caps the entry at 280 characters
   //     (ours is 162).
-  // The file is also written UTF-8 and read back, so a round-trip
-  // mismatch (e.g. an encoding problem) is caught before submission.
-  if (!ENTRY.trim()) throw new Error("ENTRY must not be blank");
+  //   - strict UTF-8: the file on disk must decode as valid UTF-8 with
+  //     no replacement characters, and its exact bytes must equal the
+  //     intended bytes -- a silent encoding problem is caught here.
+  if (!ENTRY.trim()) throw new Error("ENTRY must not be blank or whitespace-only");
   if (ENTRY.includes("\n") || ENTRY.includes("\r")) {
     throw new Error("ENTRY must be a single line");
   }
@@ -112,8 +155,7 @@ function main(): void {
   mkdirSync(dirname(outputPath), { recursive: true });
   writeFileSync(outputPath, ENTRY + "\n", "utf-8");
 
-  const roundTrip = readFileSync(outputPath, "utf-8");
-  if (roundTrip !== ENTRY + "\n") throw new Error("round-trip mismatch");
+  validateEntryFile(outputPath);
 
   console.log(`Wrote ${ENTRY.length} chars, ${ENTRY.split(" ").length} words to ${outputPath}`);
 }
